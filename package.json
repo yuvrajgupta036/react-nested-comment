@@ -18,7 +18,33 @@
     "onLanguage:javascriptreact",
     "onLanguage:typescriptreact"
   ],
-  "contributes": {},
+  "contributes": {
+    "commands": [
+      {
+        "command": "jsxSafeComment.toggle",
+        "title": "JSX Safe: Toggle Comment"
+      }
+    ],
+    "keybindings": [
+      {
+        "key": "ctrl+/",
+        "mac": "cmd+/",
+        "command": "jsxSafeComment.toggle",
+        "when": "editorTextFocus && !editorReadonly && (editorLangId == javascriptreact || editorLangId == typescriptreact)"
+      }
+    ],
+    "configuration": {
+      "title": "JSX Safe Commenting",
+      "properties": {
+        "jsxSafeComment.swapChar": {
+          "type": "string",
+          "default": "~",
+          "maxLength": 1,
+          "markdownDescription": "Single character used to build the placeholder delimiters that neutralise inner comments (`/` + char and char + `/`). Must be a single character and cannot be `/` or `*`. Invalid values fall back to `~`."
+        }
+      }
+    }
+  },
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
