@@ -66,6 +66,10 @@ file.
 |----------------------------|---------|---------------------------------------------------------------------------------------------------------|
 | `jsxSafeComment.swapChar`  | `~`     | Single character used to build the placeholder delimiters (`/` + char and char + `/`). Cannot be `/` or `*`; invalid values fall back to `~`. |
 
+> **Changing `swapChar` is safe.** Uncommenting restores placeholders made with **either** the
+> current `swapChar` **or** the default `~`. So if you commented a block, then changed the
+> setting, toggling it back still works — it won't leave stranded `/~ ~/` markers in your file.
+
 ---
 
 ## Keybinding
@@ -120,14 +124,30 @@ npm run watch        # rebuild on every save (handy while developing)
 
 5. Press **Ctrl + /** again → it round-trips back to the original.
 
-### 4. Run the unit tests
+### 4. Run the tests
+
+**Unit tests** (fast — pure transform logic, no editor needed):
 
 ```bash
 npm test
 ```
 
 This compiles the project and runs the Mocha tests for the pure transform
-(`src/toggle.ts`). You should see `11 passing`.
+(`src/toggle.ts`). You should see `12 passing`.
+
+**Integration test** (slower — launches a real VS Code and runs the actual `Ctrl + /`
+command on a partial selection):
+
+```bash
+npm run test:integration
+```
+
+The first run downloads a VS Code build (~256 MB) into `.vscode-test/` (gitignored). It needs
+a display; on a headless machine (SSH/CI) run it under a virtual display:
+
+```bash
+xvfb-run -a npm run test:integration
+```
 
 ### 5. (Optional) Package a local `.vsix`
 
@@ -151,6 +171,10 @@ These are accepted tradeoffs of the no-parser approach. See the build spec §7.
 - **`/*` or `*/` inside string / template literals.** Because we do not parse the AST, a
   delimiter that appears inside a string (e.g. `<div data-x="a */ b" />`) could be swapped
   as a false positive. This is rare; a future version could add a lightweight tokenizer.
+- **A literal `/~` or `~/` typed in your source** (extremely rare) may be converted to
+  `/*` / `*/` on uncomment, because uncomment always also restores the default `~`
+  placeholder set (see the note under *Settings*). Same accepted false-positive class as the
+  string-literal case.
 - **Non-JSX files are untouched.** The extension only changes behaviour for
   `javascriptreact` (`.jsx`) and `typescriptreact` (`.tsx`). Plain `.js`/`.ts`, CSS, HTML,
   etc. keep VS Code's native commenting.
@@ -169,7 +193,11 @@ These are accepted tradeoffs of the no-parser approach. See the build spec §7.
 │   ├── extension.ts        # activate(): registers command, expands selection to whole lines
 │   └── toggle.ts           # pure transform (comment / uncomment / detect) — unit-tested
 └── src/test/
-    └── toggle.test.ts      # unit tests for the pure function
+    ├── toggle.test.ts      # unit tests for the pure function
+    └── integration/        # @vscode/test-electron: runs the real command in a real editor
+        ├── runTest.ts      # launcher (downloads + boots VS Code)
+        ├── index.ts        # Mocha runner loaded inside the extension host
+        └── partialSelection.test.ts  # §5.4 partial-selection / line-expansion test
 ```
 
 ## License

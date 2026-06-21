@@ -19,6 +19,10 @@
 const WRAP_OPEN = "{/* ";
 const WRAP_CLOSE = " */}";
 
+// The default swap character. Used as the validation fallback and, on uncomment, as an
+// extra placeholder set we always restore (see uncomment() for why).
+const DEFAULT_SWAP_CHAR = "~";
+
 /**
  * Validate the configured swap character. It must be a single character and must not
  * be `/` or `*` (those would re-create the very delimiters we are trying to hide).
@@ -33,7 +37,7 @@ export function normalizeSwapChar(swapChar: string | undefined): string {
   ) {
     return swapChar;
   }
-  return "~";
+  return DEFAULT_SWAP_CHAR;
 }
 
 /**
@@ -43,7 +47,10 @@ export function normalizeSwapChar(swapChar: string | undefined): string {
  * @param swapChar The placeholder character (default `~`). Invalid values fall back to `~`.
  * @returns        The commented or uncommented text.
  */
-export function toggleJsxComment(text: string, swapChar: string = "~"): string {
+export function toggleJsxComment(
+  text: string,
+  swapChar: string = DEFAULT_SWAP_CHAR
+): string {
   const sc = normalizeSwapChar(swapChar);
   // The neutralised forms of `/*` and `*/`, e.g. `/~` and `~/`.
   const open = "/" + sc; // replaces `/*`
@@ -84,7 +91,24 @@ function uncomment(text: string, open: string, close: string): string {
   }
 
   // Reverse the swap: placeholders back to real delimiters.
-  const restored = inner.split(open).join("/*").split(close).join("*/");
+  //
+  // We restore the CURRENT swapChar's placeholders AND the default `~` ones. Why both:
+  // a block may have been commented while swapChar was `~`, then the user changed the
+  // setting. Restoring only the current swapChar would strand the old `/~ ~/` as invalid
+  // JSX. Since `~` is the default, covering it catches virtually every such case.
+  //
+  // Order is safe: restoring a pair yields real `/* */`, which contains neither `/~` nor
+  // `~/`, so a later pass can never re-touch what an earlier pass produced.
+  const defaultOpen = "/" + DEFAULT_SWAP_CHAR;
+  const defaultClose = DEFAULT_SWAP_CHAR + "/";
+  const pairs: Array<[string, string]> = [[open, close]];
+  if (open !== defaultOpen) {
+    pairs.push([defaultOpen, defaultClose]);
+  }
+  let restored = inner;
+  for (const [o, c] of pairs) {
+    restored = restored.split(o).join("/*").split(c).join("*/");
+  }
   return lead + restored + trail;
 }
 

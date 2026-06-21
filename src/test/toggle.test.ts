@@ -118,6 +118,22 @@ describe("toggleJsxComment", () => {
     assert.strictEqual(toggleJsxComment(expected, "~"), input);
   });
 
+  // Change 1: uncomment is robust to a swapChar change. A block commented while swapChar
+  // was "~" must still uncomment cleanly after the setting is changed to "#", with no
+  // stranded /~ ~/ placeholders left as invalid JSX.
+  it("uncomments cleanly even after swapChar changed (no stranded placeholders)", () => {
+    const commentedWithTilde = toggleJsxComment(ORIGINAL_51, "~");
+    assert.strictEqual(commentedWithTilde, COMMENTED_51); // sanity: made with ~
+
+    // Setting later changed to "#"; uncomment must still fully restore.
+    const result = toggleJsxComment(commentedWithTilde, "#");
+    assert.strictEqual(result, ORIGINAL_51);
+    assert.ok(
+      !result.includes("/~") && !result.includes("~/"),
+      "no default-swapChar placeholders should remain"
+    );
+  });
+
   // Extra: invalid swapChar falls back to "~".
   it("falls back to ~ for invalid swapChar values", () => {
     assert.strictEqual(normalizeSwapChar("/"), "~");
