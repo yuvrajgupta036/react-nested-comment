@@ -1,0 +1,21 @@
+{
+  // The default build task. F5's preLaunchTask runs this and waits for the first
+  // successful compile before launching the Extension Development Host. Because it's a
+  // watch task, your edits recompile automatically while the host window is open.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "npm",
+      "script": "watch",
+      "problemMatcher": "$tsc-watch",
+      "isBackground": true,
+      "presentation": {
+        "reveal": "never"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    }
+  ]
+}

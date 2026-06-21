@@ -1,0 +1,15 @@
+{
+  // F5 uses this to launch a second VS Code window (the Extension Development Host)
+  // with this extension loaded. See https://code.visualstudio.com/api/get-started/your-first-extension
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Extension",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
+      "outFiles": ["${workspaceFolder}/out/**/*.js"],
+      "preLaunchTask": "${defaultBuildTask}"
+    }
+  ]
+}
