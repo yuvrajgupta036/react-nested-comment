@@ -212,17 +212,29 @@ interface Region {
   start: number;
   end: number;
   allComment: boolean;
+  parent: Candidate | null;
 }
 
-// Group consecutive same-context candidates into regions -> one EditUnit per region.
+// Group candidates into regions -> one EditUnit per region.
+//
+// We merge ONLY adjacent jsx-child siblings (same parent candidate): they are contiguous in
+// the JSX children list, so wrapping their whole span in one {/* */} is safe and nicer. We do
+// NOT merge js-statement / jsx-attribute units — they go down the // path, where merging two
+// units that straddle unrelated lines (e.g. an import and a console.log with the function
+// header between them) would line-expand across and wrongly comment that intervening line.
 function groupRegions(units: Candidate[]): Region[] {
   const sorted = [...units].sort((a, b) => a.start - b.start || a.end - b.end);
   const regions: Region[] = [];
   for (const u of sorted) {
     const last = regions[regions.length - 1];
-    if (last && last.context === u.context && u.start >= last.start) {
-      last.end = Math.max(last.end, u.end);
+    const canMerge =
+      last != null &&
+      last.context === u.context &&
+      u.context === "jsx-child" &&
+      last.parent === u.parent; // same parent candidate => genuine siblings
+    if (canMerge) {
       last.start = Math.min(last.start, u.start);
+      last.end = Math.max(last.end, u.end);
       last.allComment = last.allComment && u.isComment;
     } else {
       regions.push({
@@ -230,6 +242,7 @@ function groupRegions(units: Candidate[]): Region[] {
         start: u.start,
         end: u.end,
         allComment: u.isComment,
+        parent: u.parent,
       });
     }
   }
@@ -274,25 +287,33 @@ function toEditUnit(
 }
 
 // ---------------------------------------------------------------------------
-// Already-commented JS (// or bare /* */) has no AST node — fall back to the comment list
-// so the handler can still uncomment it via the line toggle (SPEC v3 §8.4). {/* */} JSX
-// comments are real nodes and are handled by the main path, so they never reach here.
+// Already-`//`-commented lines have no AST node (the code is now comment text). When the
+// selection sits on such full-line comments, we must UNCOMMENT them via the line toggle,
+// not re-wrap them as {/* */} (SPEC v3 §8.4, §10.4). This takes precedence over the AST
+// candidate path, because a `//`-commented attribute line otherwise classifies as the
+// enclosing jsx-child element. {/* */} JSX comments are real nodes (handled by the AST path),
+// so they are never CommentLine and never hit this.
 // ---------------------------------------------------------------------------
 
-function commentUnits(
+// Is `comment` the first non-whitespace thing on its line? (i.e. a full-line // comment, not a
+// trailing one after code). Only those are our own commented output worth toggling back.
+function isLineLeadingComment(text: string, start: number): boolean {
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+  return text.slice(lineStart, start).trim().length === 0;
+}
+
+function lineCommentUnits(
   ast: t.File,
+  text: string,
   range: OffsetRange
 ): EditUnit[] {
-  const comments = ast.comments ?? [];
-  const hits = comments.filter(
+  const hits = (ast.comments ?? []).filter(
     (c) =>
+      c.type === "CommentLine" &&
       c.start != null &&
       c.end != null &&
-      intersects(
-        { start: c.start, end: c.end } as Candidate,
-        range.start,
-        range.end
-      )
+      intersects({ start: c.start, end: c.end } as Candidate, range.start, range.end) &&
+      isLineLeadingComment(text, c.start)
   );
   if (hits.length === 0) {
     return [];
@@ -302,7 +323,7 @@ function commentUnits(
   return [
     {
       range: { start, end },
-      context: "js-statement",
+      context: "js-statement", // // path; jsx-attribute would take the identical edit
       direction: "uncomment",
       protectedRanges: [],
     },
@@ -332,14 +353,19 @@ export function classify(
     return [unknownUnit(range)]; // unparseable -> handler delegates to native (SPEC v3 §9)
   }
 
+  // Existing full-line // comments under the selection -> uncomment them (takes precedence).
+  const lineComments = lineCommentUnits(ast, documentText, range);
+  if (lineComments.length > 0) {
+    return lineComments;
+  }
+
   const { roots, literals } = buildCandidates(ast);
   const units = roots
     .filter((r) => intersects(r, range.start, range.end))
     .flatMap((r) => collect(r, range.start, range.end));
 
   if (units.length === 0) {
-    const viaComments = commentUnits(ast, range);
-    return viaComments.length > 0 ? viaComments : [unknownUnit(range)];
+    return [unknownUnit(range)]; // no node, no // comment -> native fallback (SPEC v3 §9)
   }
 
   return groupRegions(units).map((region) =>

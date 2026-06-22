@@ -1,15 +1,24 @@
-// Entry point for the JSX Safe Commenting extension.
+// Entry point for the JSX Safe Commenting extension (v3) — the ONLY file importing `vscode`.
 //
-// Responsibilities (kept deliberately thin):
-//   1. Register the `jsxSafeComment.toggle` command.
-//   2. For each selection, expand it to WHOLE LINES (this is the step that prevents
-//      mid-token delimiter insertion — see SPEC §5.4 / §6.1).
-//   3. Hand the line-aligned text to the pure transform in toggle.ts and apply the edit.
+// It is deliberately thin glue (SPEC v3 §4): it owns nothing but editor wiring. The two real
+// jobs live elsewhere and are fully unit-tested without VS Code:
+//   - oracle.ts  decides WHAT to do and WHERE (context + node-aligned ranges + direction).
+//   - toggle.ts  does the byte-level string transforms.
 //
-// All the string logic lives in toggle.ts so it can be unit-tested without VS Code.
+// Per keypress the handler: classifies every selection via the oracle, then either delegates to
+// native commenting (when the oracle can't decide — §9 "never guess"), or applies one surgical
+// edit per EditUnit, bottom-to-top, in a single undo step (§8.3).
 
 import * as vscode from "vscode";
-import { toggleJsxComment } from "./toggle";
+import { classify, EditUnit } from "./oracle";
+import {
+  normalizeSwapChar,
+  neutralize,
+  restore,
+  wrapJsx,
+  unwrapJsx,
+  toggleLineComment,
+} from "./toggle";
 
 export function activate(context: vscode.ExtensionContext): void {
   const disposable = vscode.commands.registerCommand(
@@ -20,65 +29,121 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-  // Nothing to clean up; the command disposable is handled by context.subscriptions.
+  // Nothing to clean up; the command disposable is owned by context.subscriptions.
 }
 
-/** Run the toggle on the active editor's selections. */
+/** One computed replacement: a concrete editor range and the text to put there. */
+interface PreparedEdit {
+  range: vscode.Range;
+  newText: string;
+}
+
 async function toggleActiveEditor(): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
     return;
   }
 
-  const swapChar = vscode.workspace
-    .getConfiguration("jsxSafeComment")
-    .get<string>("swapChar", "~");
-
   const document = editor.document;
+  const text = document.getText();
+  const languageId = document.languageId;
+  const swapChar = normalizeSwapChar(
+    vscode.workspace
+      .getConfiguration("jsxSafeComment")
+      .get<string>("swapChar", "~")
+  );
 
-  // Compute every (range, newText) pair first, then apply them in a single edit so the
-  // whole toggle is one undo step.
-  const edits = editor.selections.map((selection) => {
-    const range = expandToFullLines(document, selection);
-    const original = document.getText(range);
-    const replacement = toggleJsxComment(original, swapChar);
-    return { range, replacement };
-  });
+  // Classify every selection. The oracle caches the parse by document text, so multiple
+  // selections in one keypress parse the document only once (SPEC v3 §5.1).
+  const units: EditUnit[] = [];
+  for (const selection of editor.selections) {
+    const range = {
+      start: document.offsetAt(selection.start),
+      end: document.offsetAt(selection.end),
+    };
+    units.push(...classify(text, languageId, range));
+  }
 
-  await editor.edit((editBuilder) => {
-    for (const { range, replacement } of edits) {
-      editBuilder.replace(range, replacement);
+  // Never guess (SPEC v3 §9): if anything is unclassifiable (or the document didn't parse),
+  // delegate the whole action to native commenting and stop. Predictable, never corrupts.
+  if (units.some((u) => u.context === "unknown")) {
+    await vscode.commands.executeCommand("editor.action.commentLine");
+    return;
+  }
+
+  const edits = units.map((unit) => prepareEdit(document, text, unit, swapChar));
+
+  // Apply bottom-to-top so an earlier edit never shifts a later edit's offsets (SPEC v3 §8.3).
+  edits.sort((a, b) => b.range.start.compareTo(a.range.start));
+
+  await editor.edit((builder) => {
+    for (const { range, newText } of edits) {
+      builder.replace(range, newText);
     }
   });
 }
 
-/**
- * Expand a selection to cover whole lines.
- *
- *   - Empty selection (no highlight): target the current line.
- *   - Non-empty selection: move the start to column 0 of its first line and the end to
- *     the end of its last line.
- *
- * This guarantees delimiters are only ever inserted at line boundaries, never in the
- * middle of a tag or token.
- */
-function expandToFullLines(
+/** Turn one EditUnit into a concrete (range, newText) replacement. */
+function prepareEdit(
   document: vscode.TextDocument,
-  selection: vscode.Selection
-): vscode.Range {
-  const startLine = selection.start.line;
-  // If the selection ends exactly at column 0 of a line, that trailing line isn't really
-  // part of the selection visually, so don't pull it in (unless the selection is empty).
-  let endLine = selection.end.line;
-  if (
-    !selection.isEmpty &&
-    selection.end.character === 0 &&
-    endLine > startLine
-  ) {
+  text: string,
+  unit: EditUnit,
+  swapChar: string
+): PreparedEdit {
+  if (unit.context === "jsx-child") {
+    return prepareJsxChildEdit(document, text, unit, swapChar);
+  }
+  // js-statement and jsx-attribute both use the // line path.
+  return prepareLineEdit(document, unit);
+}
+
+// jsx-child: {/* */} with depth-encoded neutralization. The oracle's range is node-aligned, so
+// delimiters land exactly on node boundaries — indentation outside the range is never touched.
+function prepareJsxChildEdit(
+  document: vscode.TextDocument,
+  text: string,
+  unit: EditUnit,
+  swapChar: string
+): PreparedEdit {
+  const slice = text.slice(unit.range.start, unit.range.end);
+  const range = new vscode.Range(
+    document.positionAt(unit.range.start),
+    document.positionAt(unit.range.end)
+  );
+
+  let newText: string;
+  if (unit.direction === "comment") {
+    // Oracle returns ABSOLUTE protected offsets; neutralize() wants them relative to the slice.
+    const relProtected = unit.protectedRanges.map((r) => ({
+      start: r.start - unit.range.start,
+      end: r.end - unit.range.start,
+    }));
+    newText = wrapJsx(neutralize(slice, relProtected, swapChar));
+  } else {
+    newText = restore(unwrapJsx(slice), swapChar);
+  }
+  return { range, newText };
+}
+
+// js-statement / jsx-attribute: expand the node range to whole lines, then toggle `//` (which
+// auto-detects add vs strip). Whole-line operation keeps output identical to native commenting.
+function prepareLineEdit(
+  document: vscode.TextDocument,
+  unit: EditUnit
+): PreparedEdit {
+  const startLine = document.positionAt(unit.range.start).line;
+  let endLine = document.positionAt(unit.range.end).line;
+  const endPos = document.positionAt(unit.range.end);
+  // If the range ends exactly at column 0 of a line, that line isn't really part of it.
+  if (endPos.character === 0 && endLine > startLine) {
     endLine -= 1;
   }
 
-  const start = new vscode.Position(startLine, 0);
-  const end = document.lineAt(endLine).range.end;
-  return new vscode.Range(start, end);
+  const range = new vscode.Range(
+    new vscode.Position(startLine, 0),
+    document.lineAt(endLine).range.end
+  );
+  const lines = document.getText(range).split("\n");
+  const newText = toggleLineComment(lines).join("\n");
+  return { range, newText };
 }

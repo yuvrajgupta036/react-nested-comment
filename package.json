@@ -27,8 +27,8 @@
     ],
     "keybindings": [
       {
-        "key": "ctrl+alt+/",
-        "mac": "cmd+alt+/",
+        "key": "ctrl+/",
+        "mac": "cmd+/",
         "command": "jsxSafeComment.toggle",
         "when": "editorTextFocus && !editorReadonly && (editorLangId == javascriptreact || editorLangId == typescriptreact)"
       }
